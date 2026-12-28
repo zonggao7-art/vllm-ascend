@@ -85,7 +85,9 @@ def run(label, path, name, mode):
         flags = ["-X", "importtime"]
     if mode == "stages":
         code = instrument(code)
-    if mode == "threads":
+    if mode in ("gc", "both"):
+        code = "import gc\ngc.set_threshold(50000, 10, 10)\n" + code
+    if mode in ("threads", "both"):
         env.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", NUMEXPR_NUM_THREADS="1")
     start = time.perf_counter_ns()
     p = subprocess.run(
@@ -112,6 +114,22 @@ def run(label, path, name, mode):
 
 
 if __name__ == "__main__":
-    for mode in ["stages", "plain", "trace", "threads", "plain", "stages", "threads", "plain", "threads"]:
+    for mode in [
+        "stages",
+        "plain",
+        "trace",
+        "threads",
+        "gc",
+        "both",
+        "gc",
+        "both",
+        "stages",
+        "threads",
+        "plain",
+        "both",
+        "plain",
+        "threads",
+        "gc",
+    ]:
         for case in CASES:
             run(*case, mode)

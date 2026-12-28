@@ -15,7 +15,7 @@ jobs:
       image: swr.cn-north-12.myhuaweicloud.com/atlas_inference/cann:9.3.0_20261222201300-910b-ubuntu22.04-py3.12
     defaults:
       run:
-        shell: bash
+        shell: bash -el {0}
     env:
       VLLM_LOGGING_LEVEL: ERROR
       VLLM_USE_MODELSCOPE: 'True'
@@ -56,9 +56,12 @@ jobs:
           uv pip install --no-deps flash-linear-attention-npu-a3==26.11.0.dev20261210
           uv pip install -e .
           df -h .
-          python3 -c "import torch_npu; print(torch_npu.__file__)"
+          find /usr/local -name libascend_hal.so -print
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/lib:/usr/local/Ascend/ascend-toolkit/latest/$(uname -m)-linux/devlib" >> "$GITHUB_ENV"
       - name: Profile fresh interpreters
-        run: python3 -u tools/ut_profile.py
+        run: |
+          python3 -c "import torch_npu; print(torch_npu.__file__)"
+          python3 -u tools/ut_profile.py
       - name: Verify actual tests
         if: success() || failure()
         run: |
