@@ -10,7 +10,12 @@ jobs:
   profile:
     if: github.repository == 'zonggao7-art/vllm-ascend'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 60
+    container:
+      image: swr.cn-north-12.myhuaweicloud.com/atlas_inference/cann:9.3.0_20261222201300-910b-ubuntu22.04-py3.12
+    defaults:
+      run:
+        shell: bash
     env:
       VLLM_LOGGING_LEVEL: ERROR
       VLLM_USE_MODELSCOPE: 'True'
@@ -18,13 +23,20 @@ jobs:
       UV_EXTRA_INDEX_URL: https://repo.huaweicloud.com/ascend/repos/pypi https://repo.huaweicloud.com/ascend/repos/pypi/nightly https://download.pytorch.org/whl/cpu/
       UV_INDEX_STRATEGY: unsafe-best-match
       UV_HTTP_TIMEOUT: '120'
-      UV_CACHE_DIR: /tmp/ut-uv-cache
+      UV_NO_CACHE: '1'
       UV_SYSTEM_PYTHON: '1'
       SOC_VERSION: ascend910b1
       COMPILE_CUSTOM_KERNELS: '0'
       TORCH_DEVICE_BACKEND_AUTOLOAD: '0'
       VLLM_WORKER_MULTIPROC_METHOD: spawn
     steps:
+      - name: Prepare official CPU image
+        run: |
+          df -h .
+          apt-get update -y
+          apt-get install -y python3-pip git wget gcc g++ cmake libnuma-dev curl zstd
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          pip install uv nanobind
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -34,28 +46,23 @@ jobs:
           ref: 15ed2a49b51113cbb94e5f10b1c2ad35ef31a034
           path: upstream
           persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
       - name: Install CPU dependencies
         run: |
           df -h .
           nproc
-          python -m pip install uv
-          uv pip install nanobind
-          VLLM_TARGET_DEVICE=empty uv pip install -e ./upstream
+          VLLM_TARGET_DEVICE=empty uv pip install ./upstream
           uv pip uninstall triton
           uv pip install -r requirements-dev.txt
           uv pip install --no-deps flash-linear-attention-npu-a3==26.11.0.dev20261210
           uv pip install -e .
           df -h .
-          python -c "import torch_npu; print(torch_npu.__file__)"
+          python3 -c "import torch_npu; print(torch_npu.__file__)"
       - name: Profile fresh interpreters
-        run: python -u tools/ut_profile.py
+        run: python3 -u tools/ut_profile.py
       - name: Verify actual tests
         if: success() || failure()
         run: |
-          python -m pytest -q --durations=0 --durations-min=0 -rs \
+          python3 -m pytest -q --durations=0 --durations-min=0 -rs \
             tests/ut/observability/runtime_guard/test_import_order.py::test_detector_first_import_and_lazy_config_exports \
             tests/ut/lora/test_lora.py::test_lora_modules_import_without_preloading_ops_real_torch_npu \
             tests/ut/lora/test_lora.py::test_lora_deferred_imports_usable_after_standalone_import_and_ops_init
