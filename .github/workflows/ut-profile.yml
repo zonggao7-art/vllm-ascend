@@ -10,7 +10,7 @@ jobs:
   profile:
     if: github.repository == 'zonggao7-art/vllm-ascend'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 80
     container:
       image: swr.cn-north-12.myhuaweicloud.com/atlas_inference/cann:9.3.0_20261222201300-910b-ubuntu22.04-py3.12
     defaults:
@@ -34,7 +34,7 @@ jobs:
         run: |
           df -h .
           apt-get update -y
-          apt-get install -y python3-pip git wget gcc g++ cmake libnuma-dev curl zstd
+          apt-get install -y time python3-pip git wget gcc g++ cmake libnuma-dev curl zstd
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           pip install uv nanobind
       - uses: actions/checkout@v6
@@ -61,6 +61,8 @@ jobs:
       - name: Profile fresh interpreters
         run: |
           python3 -c "import torch_npu; print(torch_npu.__file__)"
+          cat /sys/fs/cgroup/memory.max || true
+          grep MemTotal /proc/meminfo
           python3 -u tools/ut_profile.py
       - name: Verify actual tests
         if: success() || failure()

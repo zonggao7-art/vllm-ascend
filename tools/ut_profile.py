@@ -87,17 +87,25 @@ def run(label, path, name, mode):
         code = instrument(code)
     if mode in ("gc", "both"):
         code = "import gc\ngc.set_threshold(50000, 10, 10)\n" + code
-    if mode in ("threads", "both"):
+    if mode == "lower":
+        code = "import gc\ngc.set_threshold(10000, 10, 10)\n" + code
+    if mode in ("threads", "both", "lower"):
         env.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", NUMEXPR_NUM_THREADS="1")
     start = time.perf_counter_ns()
     p = subprocess.run(
-        [sys.executable, *flags, "-c", code, *args], capture_output=True, text=True, timeout=120, env=env
+        ["/usr/bin/time", "-f", "PEAK_RSS_KIB %M", sys.executable, *flags, "-c", code, *args],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
     )
     end = time.perf_counter_ns()
     if p.returncode:
         print(label, mode, p.stderr[-2300:])
         raise RuntimeError(label)
     result = {"case": label, "mode": mode, "elapsed": round((end - start) / 1e9, 4)}
+    result["peak_kib"] = int(p.stderr.rsplit("PEAK_RSS_KIB ", 1)[1].strip())
+    assert result["peak_kib"] > 0
     if mode == "stages":
         stamps = [("start", start, 0)]
         for line in p.stdout.splitlines():
@@ -114,22 +122,10 @@ def run(label, path, name, mode):
 
 
 if __name__ == "__main__":
-    for mode in [
-        "stages",
-        "plain",
-        "trace",
-        "threads",
-        "gc",
-        "both",
-        "gc",
-        "both",
-        "stages",
-        "threads",
-        "plain",
-        "both",
-        "plain",
-        "threads",
-        "gc",
-    ]:
-        for case in CASES:
-            run(*case, mode)
+    modes = ["plain", "threads", "gc", "both", "lower"]
+    for case in CASES:
+        run(*case, "warmup")
+    for i in range(len(modes)):
+        for mode in modes[i:] + modes[:i]:
+            for case in CASES:
+                run(*case, mode)
