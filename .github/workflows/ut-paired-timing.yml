@@ -136,7 +136,7 @@ jobs:
           done
           git restore --source="$after" --worktree -- "${changed[@]}"
           git diff --exit-code "$after" -- tests/ut vllm_ascend
-      - name: Check all 72 cases with eight workers
+      - name: Compare per-worker and shared backend probes with eight workers
         run: |
           set -euo pipefail
           files=(
@@ -146,13 +146,35 @@ jobs:
             tests/ut/lora/test_lora.py
           )
           current=b5fa102e03ff9327bde778c325ad444e8fa4aec2
+          previous=f8ca284e969e5db9b44e06845fb8a052ec3537bd
+          git diff --exit-code "$previous" HEAD -- . ':!.github/workflows/ut-paired-timing.yml' ':!tests/ut/lora/test_lora.py'
+          git diff "$previous" HEAD -- tests/ut/lora/test_lora.py > /tmp/shared-probe.patch
           mapfile -t changed < <(git diff --name-only "$current" HEAD -- tests/ut vllm_ascend)
-          for ref in "$current" HEAD; do
+          for iteration in 1 2; do
+          modes=(current shared deferred combined)
+          if [[ "$iteration" == 2 ]]; then
+            modes=(combined deferred shared current)
+          fi
+          for mode in "${modes[@]}"; do
+            case "$mode" in
+              current|shared) ref="$current" ;;
+              deferred) ref="$previous" ;;
+              combined) ref=HEAD ;;
+            esac
             git restore --source="$ref" --worktree -- "${changed[@]}"
             git diff --exit-code "$ref" -- tests/ut vllm_ascend
+            if [[ "$mode" == shared ]]; then
+              git apply /tmp/shared-probe.patch
+              git diff --exit-code "$current" -- vllm_ascend
+            fi
+            base="/tmp/probes-$iteration-$mode"
+            echo "PARALLEL_VERSION $iteration $mode"
             python3 -m pytest -q -n 8 --durations=72 -p no:cacheprovider -o junit_duration_report=total \
-              --junitxml=/tmp/parallel.xml "${files[@]}"
-            python3 - "$ref" <<'PY'
+              --basetemp="$base" --junitxml=/tmp/parallel.xml "${files[@]}"
+            if [[ "$mode" == shared || "$mode" == combined ]]; then
+              test "$(cat "$base/lora-torch-npu-probe")" == ok
+            fi
+            python3 - "$iteration" "$mode" <<'PY'
           import json
           import sys
           import xml.etree.ElementTree as ET
@@ -161,8 +183,9 @@ jobs:
           assert len(list(suite.iter("testcase"))) == 72
           assert all(int(suite.get(k)) == 0 for k in ("errors", "failures", "skipped")), suite.attrib
           for case in suite.iter("testcase"):
-              print("UT_PARALLEL" if sys.argv[1] == "HEAD" else "UT_CURRENT_PARALLEL", json.dumps(case.attrib, sort_keys=True))
+              print("UT_WORKERS", sys.argv[1], sys.argv[2], json.dumps(case.attrib, sort_keys=True))
           PY
+          done
           done
       - name: Exercise deferred imports at first use and report standalone module costs
         if: always() && !cancelled()

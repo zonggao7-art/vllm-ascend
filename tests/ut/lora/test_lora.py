@@ -5,11 +5,13 @@ import sys
 import textwrap
 from contextlib import nullcontext
 from dataclasses import fields, replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 import torch
+from filelock import FileLock
 from vllm.config import set_current_vllm_config
 from vllm.lora.layers.base import BaseLayerWithLoRA
 from vllm.lora.layers.fused_moe import FusedMoEWithLoRA
@@ -561,9 +563,20 @@ def _run_fresh_python(code: str, *args: str) -> subprocess.CompletedProcess[str]
 
 
 @functools.lru_cache(maxsize=1)
-def _has_importable_real_torch_npu() -> bool:
-    result = _run_fresh_python("import torch_npu")
-    return result.returncode == 0
+def _has_importable_real_torch_npu(session_dir: Path | None) -> bool:
+    if session_dir is not None:
+        # Share only a successful standalone probe between local xdist workers.
+        # A failed probe must not cause other workers to skip their own checks.
+        marker = session_dir / "lora-torch-npu-probe"
+        with FileLock(f"{marker}.lock", timeout=125):
+            if not marker.exists():
+                available = _run_fresh_python("import torch_npu").returncode == 0
+                marker.write_text("ok" if available else "retry", encoding="ascii")
+                return available
+            if marker.read_text(encoding="ascii") == "ok":
+                return True
+
+    return _run_fresh_python("import torch_npu").returncode == 0
 
 
 @pytest.mark.parametrize("module_name", _LORA_MODULES)
@@ -586,9 +599,12 @@ def test_lora_modules_import_without_preloading_ops_cpu_stub(module_name: str) -
 
 
 @pytest.mark.parametrize("module_name", _LORA_MODULES)
-def test_lora_modules_import_without_preloading_ops_real_torch_npu(module_name: str) -> None:
+def test_lora_modules_import_without_preloading_ops_real_torch_npu(
+    module_name: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
     """Real-torch_npu fresh-process import must not cycle through vllm_ascend.ops."""
-    if not _has_importable_real_torch_npu():
+    shared_dir = tmp_path_factory.getbasetemp().parent if "PYTEST_XDIST_WORKER" in os.environ else None
+    if not _has_importable_real_torch_npu(shared_dir):
         pytest.skip("real torch_npu runtime is unavailable")
     code = """
         import importlib, sys
