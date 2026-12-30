@@ -1,0 +1,116 @@
+name: Paired CPU UT timings for PR 28951
+on:
+  push:
+    branches: [test/ut-28951-paired-timing]
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    if: github.repository == 'zonggao7-art/vllm-ascend'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: [1, 2, 3]
+    container:
+      image: swr.cn-north-12.myhuaweicloud.com/atlas_inference/cann:9.3.0_20261222201300-910b-ubuntu22.04-py3.12
+    defaults:
+      run:
+        shell: bash -el {0}
+    env:
+      VLLM_LOGGING_LEVEL: ERROR
+      VLLM_USE_MODELSCOPE: 'True'
+      HF_HUB_OFFLINE: '1'
+      UV_EXTRA_INDEX_URL: https://repo.huaweicloud.com/ascend/repos/pypi https://repo.huaweicloud.com/ascend/repos/pypi/nightly https://download.pytorch.org/whl/cpu/
+      UV_INDEX_STRATEGY: unsafe-best-match
+      UV_HTTP_TIMEOUT: '120'
+      UV_NO_CACHE: '1'
+      UV_SYSTEM_PYTHON: '1'
+      SOC_VERSION: ascend910b1
+      COMPILE_CUSTOM_KERNELS: '0'
+      TORCH_DEVICE_BACKEND_AUTOLOAD: '0'
+      VLLM_WORKER_MULTIPROC_METHOD: spawn
+    steps:
+      - name: Prepare official CPU image
+        run: |
+          df -h .
+          apt-get update -y
+          apt-get install -y time python3-pip git wget gcc g++ cmake libnuma-dev curl zstd
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          pip install uv nanobind
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 10
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: vllm-project/vllm
+          ref: 15ed2a49b51113cbb94e5f10b1c2ad35ef31a034
+          path: upstream
+          persist-credentials: false
+      - name: Install CPU dependencies
+        run: |
+          df -h .
+          nproc
+          VLLM_TARGET_DEVICE=empty uv pip install ./upstream
+          uv pip uninstall triton
+          uv pip install -r requirements-dev.txt
+          uv pip install --no-deps flash-linear-attention-npu-a3==26.11.0.dev20261210
+          uv pip install -e .
+          df -h .
+          find /usr/local -name libascend_hal.so -print
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/lib:/usr/local/Ascend/ascend-toolkit/latest/$(uname -m)-linux/devlib" >> "$GITHUB_ENV"
+      - name: Compare the same four files in fresh serial pytest processes
+        env:
+          PAIR: ${{ matrix.pair }}
+        run: |
+          set -euo pipefail
+          before=8b53a25f271b7babe78a270b93ddf493a9890e1b
+          after=272a505f9f01b82fc539d4f549c06c1452abf979
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          files=(
+            tests/ut/ops/test_triton_layout.py
+            tests/ut/distributed/expert_transfer/test_graph.py
+            tests/ut/observability/runtime_guard/test_import_order.py
+            tests/ut/lora/test_lora.py
+          )
+          git diff --name-only "$before" "$after"
+          git diff --exit-code "$before" "$after" -- . ':!tests/ut'
+          python3 --version
+          python3 -m pip list | grep -Ei '^(vllm|torch|pytest|transformers)'
+          grep -m1 'model name' /proc/cpuinfo || true
+          nproc
+          unset PYTEST_ADDOPTS
+          # Warm shared package caches once. No interpreter survives into either test suite.
+          python3 -c "import torch_npu; print(torch_npu.__file__)"
+          python3 -m pytest -q -p no:cacheprovider --collect-only "${files[@]}"
+          versions=("$before" "$after")
+          if [[ "$PAIR" == 2 ]]; then
+            versions=("$after" "$before")
+          fi
+          for ref in "${versions[@]}"; do
+            git restore --source="$ref" --worktree -- "${files[@]}"
+            git diff --exit-code "$ref" -- tests/ut vllm_ascend
+            echo "PAIR $PAIR VERSION $ref"
+            report="/tmp/$ref.xml"
+            python3 -m pytest -vv -p no:cacheprovider -o junit_duration_report=total \
+              --durations=0 --durations-min=0 --junitxml="$report" "${files[@]}"
+            python3 - "$ref" "$report" <<'PY'
+          import json
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          version, path = sys.argv[1:]
+          suite = ET.parse(path).find("testsuite")
+          cases = list(suite.iter("testcase"))
+          assert all(int(suite.get(key)) == 0 for key in ("errors", "failures", "skipped")), suite.attrib
+          assert len(cases) == (72 if version.startswith("8b53a25f2") else 65), suite.attrib
+          for case in cases:
+              print("UT_CASE", os.environ["PAIR"], version[:9], json.dumps(case.attrib, sort_keys=True))
+          print("UT_SUITE", os.environ["PAIR"], version[:9], json.dumps(suite.attrib, sort_keys=True))
+          PY
+          done
