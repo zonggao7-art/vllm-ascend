@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import logging
 import multiprocessing
 import os
 import sys
@@ -222,6 +223,12 @@ def test_partial_transfer_failure_cannot_publish_residency(
 
 
 def _run_failing_graph_callback():
+    # A fork inherits the vLLM console stream opened during collection, before
+    # capfd took over. Point that handler at the child's captured stderr.
+    for handler in logging.getLogger("vllm").handlers:
+        if type(handler) is logging.StreamHandler:
+            handler.setStream(sys.stderr)
+
     binding = LayerOffloadBinding.__new__(LayerOffloadBinding)
     binding.layer_name = "injected_failure"
     binding.device = "cpu"

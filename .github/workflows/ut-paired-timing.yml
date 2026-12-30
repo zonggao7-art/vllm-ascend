@@ -10,11 +10,7 @@ jobs:
   profile:
     if: github.repository == 'zonggao7-art/vllm-ascend'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        pair: [1, 2, 3]
+    timeout-minutes: 65
     container:
       image: swr.cn-north-12.myhuaweicloud.com/atlas_inference/cann:9.3.0_20261222201300-910b-ubuntu22.04-py3.12
     defaults:
@@ -64,8 +60,6 @@ jobs:
           find /usr/local -name libascend_hal.so -print
           echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/lib:/usr/local/Ascend/ascend-toolkit/latest/$(uname -m)-linux/devlib" >> "$GITHUB_ENV"
       - name: Compare the same four files in fresh serial pytest processes
-        env:
-          PAIR: ${{ matrix.pair }}
         run: |
           set -euo pipefail
           before=8b53a25f271b7babe78a270b93ddf493a9890e1b
@@ -87,6 +81,8 @@ jobs:
           # Warm shared package caches once. No interpreter survives into either test suite.
           python3 -c "import torch_npu; print(torch_npu.__file__)"
           python3 -m pytest -q -p no:cacheprovider --collect-only "${files[@]}"
+          for PAIR in 1 2 3; do
+          export PAIR
           versions=("$before" "$after")
           failed=0
           if [[ "$PAIR" == 2 ]]; then
@@ -129,7 +125,17 @@ jobs:
           print("UT_IDENTICAL_IDS", len(ids[0]))
           PY
           test "$failed" = 0
-          if [[ "$PAIR" == 1 ]]; then
-            git restore --source="$after" --worktree -- "${files[@]}"
-            python3 -m pytest -q -n 8 --durations=14 -p no:cacheprovider "${files[@]}"
-          fi
+          done
+          git restore --source="$after" --worktree -- "${files[@]}"
+          python3 -m pytest -q -n 8 --durations=72 -p no:cacheprovider -o junit_duration_report=total \
+            --junitxml=/tmp/parallel.xml "${files[@]}"
+          python3 - <<'PY'
+          import json
+          import xml.etree.ElementTree as ET
+
+          suite = ET.parse("/tmp/parallel.xml").find("testsuite")
+          assert len(list(suite.iter("testcase"))) == 72
+          assert all(int(suite.get(k)) == 0 for k in ("errors", "failures", "skipped")), suite.attrib
+          for case in suite.iter("testcase"):
+              print("UT_PARALLEL", json.dumps(case.attrib, sort_keys=True))
+          PY
