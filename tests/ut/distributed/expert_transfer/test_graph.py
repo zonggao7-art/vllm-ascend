@@ -4,12 +4,14 @@ import multiprocessing
 import os
 import sys
 from contextlib import nullcontext, suppress
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import torch
 from vllm.config.compilation import CUDAGraphMode
+from vllm.logger import logger
 from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor, CudaGraphManager
 
 from vllm_ascend.distributed.expert_transfer.expert_offload_manager import ExpertOffloadManager, LayerOffloadBinding
@@ -222,12 +224,10 @@ def test_partial_transfer_failure_cannot_publish_residency(
     assert binding.resident["w13_weight"][0].eq(5).all()  # The first expert really was overwritten.
 
 
-def _run_failing_graph_callback():
-    # A fork inherits the vLLM console stream opened during collection, before
-    # capfd took over. Point that handler at the child's captured stderr.
-    for handler in logging.getLogger("vllm").handlers:
-        if type(handler) is logging.StreamHandler:
-            handler.setStream(sys.stderr)
+def _run_failing_graph_callback(log_path: Path):
+    # Inherited console handlers may point to pytest's collection stream.
+    # FileHandler flushes each record before the callback calls os._exit.
+    logger.addHandler(logging.FileHandler(log_path, encoding="utf-8"))
 
     binding = LayerOffloadBinding.__new__(LayerOffloadBinding)
     binding.layer_name = "injected_failure"
@@ -250,19 +250,20 @@ def _run_failing_graph_callback():
     raise SystemExit(99)
 
 
-def test_graph_callback_failure_exits_even_if_callback_exceptions_are_swallowed(capfd):
+def test_graph_callback_failure_exits_even_if_callback_exceptions_are_swallowed(tmp_path):
     # The callback must terminate a real worker. On Linux, fork the CPU-only
     # test process so the child need not import torch and vLLM a second time.
     ctx = multiprocessing.get_context("fork" if sys.platform == "linux" else "spawn")
-    worker = ctx.Process(target=_run_failing_graph_callback)
+    log_path = tmp_path / "callback.log"
+    worker = ctx.Process(target=_run_failing_graph_callback, args=(log_path,))
     worker.start()
     try:
         worker.join(timeout=120)
         assert not worker.is_alive(), "graph callback failed to terminate the worker"
-        stdout, stderr = capfd.readouterr()
-        assert worker.exitcode == 1, stdout + stderr
-        assert "terminating worker" in stdout + stderr
-        assert "injected transfer failure" in stdout + stderr
+        output = log_path.read_text(encoding="utf-8")
+        assert worker.exitcode == 1, output
+        assert "terminating worker" in output
+        assert "injected transfer failure" in output
     finally:
         if worker.is_alive():
             worker.kill()
