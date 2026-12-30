@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
+import multiprocessing
 import os
-from contextlib import suppress
+import sys
+from contextlib import nullcontext, suppress
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import torch
 from vllm.config.compilation import CUDAGraphMode
-from vllm.logger import logger
 from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor, CudaGraphManager
 
 from vllm_ascend.distributed.expert_transfer.expert_offload_manager import ExpertOffloadManager, LayerOffloadBinding
@@ -220,32 +221,46 @@ def test_partial_transfer_failure_cannot_publish_residency(
     assert binding.resident["w13_weight"][0].eq(5).all()  # The first expert really was overwritten.
 
 
-def test_graph_callback_failure_exits_even_if_callback_exceptions_are_swallowed(native_runtime, monkeypatch, caplog):
+def _run_failing_graph_callback():
     binding = LayerOffloadBinding.__new__(LayerOffloadBinding)
     binding.layer_name = "injected_failure"
-    binding.device = torch.device("cpu")
-    binding.manager = SimpleNamespace(graph_load_stream=native_runtime.stream)
+    binding.device = "cpu"
+    binding.manager = SimpleNamespace(graph_load_stream=None)
     binding.topk_ids_cpu = torch.tensor([4])
     binding.slot_to_expert = (0, 1)
     binding.lrc = LRCExpertCachePolicy(num_layers=1, num_experts=6, cache_size=2, topk=1)
     binding.top_k = 1
     binding.observation_tokens_cpu = torch.zeros(1, dtype=torch.int32)
-    failure = RuntimeError("injected transfer failure")
-    load = Mock(side_effect=failure)
-    monkeypatch.setattr(binding, "load_resident", load)
-    exit_worker = Mock(side_effect=SystemExit(1))
-    monkeypatch.setattr(os, "_exit", exit_worker)
-    # The vLLM logger does not propagate records to pytest's root handler.
-    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    torch.npu = SimpleNamespace(set_device=lambda _: None, stream=lambda _: nullcontext())
 
-    # torch_npu clears exceptions raised by the callback, including SystemExit.
+    def fail(*args):
+        raise RuntimeError("injected transfer failure")
+
+    binding.load_resident = fail
+    # Model torch_npu clearing callback exceptions before continuing the graph.
     with suppress(BaseException):
         binding.update_graph(1)
+    raise SystemExit(99)
 
-    load.assert_called_once()
-    exit_worker.assert_called_once_with(1)
-    assert "terminating worker" in caplog.text
-    assert "injected transfer failure" in caplog.text
+
+def test_graph_callback_failure_exits_even_if_callback_exceptions_are_swallowed(capfd):
+    # The callback must terminate a real worker. On Linux, fork the CPU-only
+    # test process so the child need not import torch and vLLM a second time.
+    ctx = multiprocessing.get_context("fork" if sys.platform == "linux" else "spawn")
+    worker = ctx.Process(target=_run_failing_graph_callback)
+    worker.start()
+    try:
+        worker.join(timeout=120)
+        assert not worker.is_alive(), "graph callback failed to terminate the worker"
+        stdout, stderr = capfd.readouterr()
+        assert worker.exitcode == 1, stdout + stderr
+        assert "terminating worker" in stdout + stderr
+        assert "injected transfer failure" in stdout + stderr
+    finally:
+        if worker.is_alive():
+            worker.kill()
+            worker.join()
+        worker.close()
 
 
 def test_lrc_graph_and_eager_share_history_and_victim_order(expert_factory, manager_factory, native_runtime):

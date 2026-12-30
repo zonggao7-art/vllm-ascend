@@ -10,7 +10,9 @@ import regex as re
 
 _ROOT = Path(__file__).resolve().parents[3]
 _TRITON_PREFIX = "vllm_ascend.ops.triton"
-_TRITON_PATH = re.compile(r"vllm_ascend\s*\.\s*ops\s*\.\s*triton(?:\s*\.\s*\w+)*")
+# Match the whole Python identifier: \w can stop at a valid continuation such as U+00B7
+# and incorrectly accept an existing module whose name is only a prefix.
+_TRITON_PATH = re.compile(r"vllm_ascend\s*\.\s*ops\s*\.\s*triton(?:\s*\.\s*\p{XID_Continue}+)*")
 
 
 def _target_exists(module):

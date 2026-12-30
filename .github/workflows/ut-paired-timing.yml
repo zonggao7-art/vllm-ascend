@@ -43,7 +43,7 @@ jobs:
           pip install uv nanobind
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 10
+          fetch-depth: 32
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
@@ -69,7 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           before=8b53a25f271b7babe78a270b93ddf493a9890e1b
-          after=272a505f9f01b82fc539d4f549c06c1452abf979
+          after=$(git rev-parse HEAD)
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           files=(
             tests/ut/ops/test_triton_layout.py
@@ -78,7 +78,7 @@ jobs:
             tests/ut/lora/test_lora.py
           )
           git diff --name-only "$before" "$after"
-          git diff --exit-code "$before" "$after" -- . ':!tests/ut'
+          git diff --exit-code "$before" "$after" -- . ':!tests/ut' ':!.github/workflows/ut-paired-timing.yml'
           python3 --version
           python3 -m pip list | grep -Ei '^(vllm|torch|pytest|transformers)'
           grep -m1 'model name' /proc/cpuinfo || true
@@ -88,6 +88,7 @@ jobs:
           python3 -c "import torch_npu; print(torch_npu.__file__)"
           python3 -m pytest -q -p no:cacheprovider --collect-only "${files[@]}"
           versions=("$before" "$after")
+          failed=0
           if [[ "$PAIR" == 2 ]]; then
             versions=("$after" "$before")
           fi
@@ -97,7 +98,7 @@ jobs:
             echo "PAIR $PAIR VERSION $ref"
             report="/tmp/$ref.xml"
             python3 -m pytest -vv -p no:cacheprovider -o junit_duration_report=total \
-              --durations=0 --durations-min=0 --junitxml="$report" "${files[@]}"
+              --durations=0 --durations-min=0 --junitxml="$report" "${files[@]}" || failed=1
             python3 - "$ref" "$report" <<'PY'
           import json
           import os
@@ -107,10 +108,28 @@ jobs:
           version, path = sys.argv[1:]
           suite = ET.parse(path).find("testsuite")
           cases = list(suite.iter("testcase"))
-          assert all(int(suite.get(key)) == 0 for key in ("errors", "failures", "skipped")), suite.attrib
-          assert len(cases) == (72 if version.startswith("8b53a25f2") else 65), suite.attrib
+          assert len(cases) == 72, suite.attrib
           for case in cases:
+              if any(case.find(tag) is not None for tag in ("skipped", "error", "failure")):
+                  print("UT_INCOMPLETE", version[:9], case.get("name"))
+                  continue
               print("UT_CASE", os.environ["PAIR"], version[:9], json.dumps(case.attrib, sort_keys=True))
           print("UT_SUITE", os.environ["PAIR"], version[:9], json.dumps(suite.attrib, sort_keys=True))
           PY
           done
+          python3 - "$before" "$after" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          reports = [ET.parse(f"/tmp/{rev}.xml").find("testsuite") for rev in sys.argv[1:]]
+          ids = [sorted((c.get("classname"), c.get("name")) for c in suite.iter("testcase")) for suite in reports]
+          assert ids[0] == ids[1] and len(set(ids[0])) == 72
+          for suite in reports:
+              assert all(int(suite.get(k)) == 0 for k in ("errors", "failures", "skipped")), suite.attrib
+          print("UT_IDENTICAL_IDS", len(ids[0]))
+          PY
+          test "$failed" = 0
+          if [[ "$PAIR" == 1 ]]; then
+            git restore --source="$after" --worktree -- "${files[@]}"
+            python3 -m pytest -q -n 8 --durations=14 -p no:cacheprovider "${files[@]}"
+          fi
