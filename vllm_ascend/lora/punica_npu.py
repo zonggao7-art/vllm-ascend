@@ -6,11 +6,9 @@ from types import ModuleType
 import torch
 from vllm.lora.punica_wrapper.punica_base import PunicaWrapperBase
 
-from vllm_ascend.ascend_forward_context import get_mrv2_in_profile_run
+from vllm_ascend.device.device_config import AscendDeviceType, get_ascend_device_type
 from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
 from vllm_ascend.lora.lora_ops import _LORA_WRAPPER_IDS, _LORA_WRAPPERS, _lora_is_capturing, lora_linear
-from vllm_ascend.lora.utils import refresh_all_lora_classes
-from vllm_ascend.utils import AscendDeviceType, get_ascend_device_type
 
 
 # The platforms that are compatible with the PyTorch-native implementation can
@@ -25,6 +23,9 @@ class PunicaWrapperNPU(PunicaWrapperBase):
     _use_triton_lora = False
 
     def __init__(self, max_num_batched_tokens: int, max_batches: int, device: torch.device | str, **kwargs):
+        # Load the model-layer wrappers only when an instance needs the registry.
+        from vllm_ascend.lora.utils import refresh_all_lora_classes
+
         PunicaWrapperBase.__init__(self, max_num_batched_tokens, max_batches, device)
         refresh_all_lora_classes()
         self._max_num_batched_tokens = max_num_batched_tokens
@@ -694,10 +695,13 @@ class PunicaWrapperNPU(PunicaWrapperBase):
         if buffer is None:
             buffer = torch.zeros((x.size(0), r), dtype=torch.float32, device=x.device)
 
-        if self._use_triton_lora and not torch.compiler.is_compiling() and get_mrv2_in_profile_run() and x.size(0) > 1:
-            from vllm_ascend.lora.triton_ops import warmup_logits
+        if self._use_triton_lora and not torch.compiler.is_compiling():
+            from vllm_ascend.ascend_forward_context import get_mrv2_in_profile_run
 
-            warmup_logits(x, lora_a_stacked, buffer, lora_b_stacked, y, scale)
+            if get_mrv2_in_profile_run() and x.size(0) > 1:
+                from vllm_ascend.lora.triton_ops import warmup_logits
+
+                warmup_logits(x, lora_a_stacked, buffer, lora_b_stacked, y, scale)
         self.bgmv_shrink(x, lora_a_stacked, buffer, indices, scale)
         if self._use_triton_lora or y.dtype in (torch.half, torch.bfloat16):
             self.bgmv_expand(buffer, lora_b_stacked, y, indices, add_inputs=True)

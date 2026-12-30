@@ -75,6 +75,7 @@ jobs:
           git diff --name-only "$before" "$after"
           git diff --exit-code "$before" "$after" -- . ':!tests/ut' ':!.github/workflows/ut-paired-timing.yml' \
             ':!vllm_ascend/lora/lora_ops.py' ':!vllm_ascend/lora/quant_moe.py' \
+            ':!vllm_ascend/lora/punica_npu.py' \
             ':!vllm_ascend/observability/runtime_guard/rank_gate.py' \
             ':!vllm_ascend/observability/runtime_guard/detector/spec_acceptance.py'
           mapfile -t changed < <(git diff --name-only "$before" "$after" -- tests/ut vllm_ascend)
@@ -144,25 +145,32 @@ jobs:
             tests/ut/observability/runtime_guard/test_import_order.py
             tests/ut/lora/test_lora.py
           )
-          python3 -m pytest -q -n 8 --durations=72 -p no:cacheprovider -o junit_duration_report=total \
-            --junitxml=/tmp/parallel.xml "${files[@]}"
-          python3 - <<'PY'
+          current=b5fa102e03ff9327bde778c325ad444e8fa4aec2
+          mapfile -t changed < <(git diff --name-only "$current" HEAD -- tests/ut vllm_ascend)
+          for ref in "$current" HEAD; do
+            git restore --source="$ref" --worktree -- "${changed[@]}"
+            git diff --exit-code "$ref" -- tests/ut vllm_ascend
+            python3 -m pytest -q -n 8 --durations=72 -p no:cacheprovider -o junit_duration_report=total \
+              --junitxml=/tmp/parallel.xml "${files[@]}"
+            python3 - "$ref" <<'PY'
           import json
+          import sys
           import xml.etree.ElementTree as ET
 
           suite = ET.parse("/tmp/parallel.xml").find("testsuite")
           assert len(list(suite.iter("testcase"))) == 72
           assert all(int(suite.get(k)) == 0 for k in ("errors", "failures", "skipped")), suite.attrib
           for case in suite.iter("testcase"):
-              print("UT_PARALLEL", json.dumps(case.attrib, sort_keys=True))
+              print("UT_PARALLEL" if sys.argv[1] == "HEAD" else "UT_CURRENT_PARALLEL", json.dumps(case.attrib, sort_keys=True))
           PY
+          done
       - name: Exercise deferred imports at first use and report standalone module costs
         if: always() && !cancelled()
         run: |
           set -euo pipefail
           git restore --source=HEAD --worktree -- tests/ut vllm_ascend
           export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
-          for module in lora_ops quant_moe fused_moe utils punica_npu; do
+          for module in punica_npu quant_moe lora_ops fused_moe utils; do
             python3 - "$module" <<'PY'
           import gc
           import importlib
@@ -182,6 +190,17 @@ jobs:
           if name == "lora_ops":
               assert callable(mod.lora_linear)
               assert isinstance(mod._lora_is_capturing(), bool)
+          elif name == "punica_npu":
+              from types import SimpleNamespace
+              import torch
+
+              config = SimpleNamespace(max_lora_rank=16, max_loras=2, fully_sharded_loras=False)
+              wrapper = mod.PunicaWrapperNPU(8, 2, torch.device("cpu"), lora_config=config)
+              assert callable(wrapper.bgmv_expand) and callable(wrapper.sgmv_shrink)
+              import vllm.lora.utils
+              from vllm_ascend.lora.utils import AscendLoRAValidation
+
+              assert vllm.lora.utils._all_lora_classes[0] is AscendLoRAValidation
           elif name == "quant_moe":
               import torch
               from vllm.model_executor.layers.fused_moe.activation import MoEActivation

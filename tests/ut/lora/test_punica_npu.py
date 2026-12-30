@@ -93,7 +93,7 @@ def test_punica_init_selects_backend_and_capture_dispatch(
             "vllm_ascend.lora.punica_npu.get_ascend_device_type",
             return_value=device_type,
         ),
-        patch("vllm_ascend.lora.punica_npu.refresh_all_lora_classes") as refresh,
+        patch("vllm_ascend.lora.utils.refresh_all_lora_classes") as refresh,
     ):
         wrapper = PunicaWrapperNPU(
             8,
@@ -128,7 +128,7 @@ def test_punica_init_selects_backend_and_capture_dispatch(
 def test_lora_without_native_schemas(device_type):
     with (
         patch("vllm_ascend.lora.punica_npu.get_ascend_device_type", return_value=device_type),
-        patch("vllm_ascend.lora.punica_npu.refresh_all_lora_classes"),
+        patch("vllm_ascend.lora.utils.refresh_all_lora_classes"),
         patch.object(torch.ops, "_C_ascend", SimpleNamespace(), create=True),
         patch.object(triton_ops, "HAS_TRITON", False),
     ):
@@ -184,7 +184,7 @@ def test_single_slot_linear_mixed_input_or_padding(input_dtype, padding):
     config = SimpleNamespace(max_lora_rank=8, max_loras=1, fully_sharded_loras=False, lora_dtype=torch.float16)
     with (
         patch("vllm_ascend.lora.punica_npu.get_ascend_device_type", return_value=AscendDeviceType.A3),
-        patch("vllm_ascend.lora.punica_npu.refresh_all_lora_classes"),
+        patch("vllm_ascend.lora.utils.refresh_all_lora_classes"),
         patch.object(lora_ops, "HAS_TRITON", True),
     ):
         wrapper = PunicaWrapperNPU(2, 2, torch.device("cpu"), lora_config=config)
@@ -239,7 +239,7 @@ def test_punica_init_allocates_single_lora_mask_on_310p() -> None:
             "vllm_ascend.lora.punica_npu.get_ascend_device_type",
             return_value=AscendDeviceType._310P,
         ),
-        patch("vllm_ascend.lora.punica_npu.refresh_all_lora_classes"),
+        patch("vllm_ascend.lora.utils.refresh_all_lora_classes"),
     ):
         wrapper = PunicaWrapperNPU(
             8,
@@ -585,7 +585,7 @@ def test_punica_wrapper_is_collected_from_global_registry() -> None:
             "vllm_ascend.lora.punica_npu.get_ascend_device_type",
             return_value=AscendDeviceType.A2,
         ),
-        patch("vllm_ascend.lora.punica_npu.refresh_all_lora_classes"),
+        patch("vllm_ascend.lora.utils.refresh_all_lora_classes"),
     ):
         wrapper = PunicaWrapperNPU(
             8,
@@ -631,7 +631,7 @@ def test_lora_linear_raises_runtime_error_for_stale_wrapper_id() -> None:
             "vllm_ascend.lora.punica_npu.get_ascend_device_type",
             return_value=AscendDeviceType.A2,
         ),
-        patch("vllm_ascend.lora.punica_npu.refresh_all_lora_classes"),
+        patch("vllm_ascend.lora.utils.refresh_all_lora_classes"),
     ):
         wrapper = PunicaWrapperNPU(
             8,
