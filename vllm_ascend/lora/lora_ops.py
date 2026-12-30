@@ -18,11 +18,8 @@ import weakref
 from typing import Any
 
 import torch
-from vllm.forward_context import get_forward_context, is_forward_context_available
 from vllm.triton_utils import HAS_TRITON
 from vllm.utils.torch_utils import direct_register_custom_op, eager_bypass_custom_op
-
-from vllm_ascend.ascend_forward_context import _EXTRA_CTX
 
 try:
     import triton  # type: ignore[import-untyped]
@@ -335,6 +332,11 @@ if _HAS_TRITON:
 
 
 def _lora_is_capturing() -> bool:
+    # Registering the LoRA operator does not require the model configuration.
+    from vllm.forward_context import get_forward_context, is_forward_context_available
+
+    from vllm_ascend.ascend_forward_context import _EXTRA_CTX
+
     if is_forward_context_available():
         try:
             if bool(getattr(get_forward_context(), "capturing", False)):

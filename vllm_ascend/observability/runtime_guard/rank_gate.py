@@ -19,11 +19,22 @@ from __future__ import annotations
 
 from typing import Any
 
-from vllm.distributed.parallel_state import get_pp_group, get_tp_group
-
 from vllm_ascend.logger import init_logger_ascend
 
 logger = init_logger_ascend(__name__)
+
+
+def get_pp_group():
+    # Detector registration does not need the distributed runtime or platform plugins.
+    from vllm.distributed.parallel_state import get_pp_group as current_pp_group
+
+    return current_pp_group()
+
+
+def get_tp_group():
+    from vllm.distributed.parallel_state import get_tp_group as current_tp_group
+
+    return current_tp_group()
 
 
 def anomaly_check_rank_skip_reason(runner: Any) -> str | None:

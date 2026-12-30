@@ -7,7 +7,7 @@ from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 
 class TestQuantMoELoRAEmptyOverlap(unittest.TestCase):
@@ -48,13 +48,17 @@ class TestQuantMoELoRAEmptyOverlap(unittest.TestCase):
                     "torch": SimpleNamespace(int8=int8, npu=SimpleNamespace(current_stream=current_stream)),
                     "torch_npu": torch_npu,
                     "DeviceOperator": device_operator,
-                    "MoECommType": MoECommType,
-                    "_EXTRA_CTX": SimpleNamespace(moe_comm_type=comm_type),
-                    "get_current_vllm_config_or_none": lambda: None,
                 }
                 exec(compile(module, str(source), "exec"), namespace)
 
-                output, output_event = namespace["_apply_dynamic_int8_moe_lora"](mlp_input, quant_method)
+                modules = {
+                    "vllm.config": SimpleNamespace(get_current_vllm_config_or_none=lambda: None),
+                    "vllm_ascend.ascend_forward_context": SimpleNamespace(
+                        MoECommType=MoECommType, _EXTRA_CTX=SimpleNamespace(moe_comm_type=comm_type)
+                    ),
+                }
+                with patch.dict("sys.modules", modules):
+                    output, output_event = namespace["_apply_dynamic_int8_moe_lora"](mlp_input, quant_method)
 
                 self.assertIs(output, hidden_states)
                 self.assertIs(output_event, event)

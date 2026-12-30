@@ -10,7 +10,7 @@ jobs:
   profile:
     if: github.repository == 'zonggao7-art/vllm-ascend'
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 85
     container:
       image: swr.cn-north-12.myhuaweicloud.com/atlas_inference/cann:9.3.0_20261222201300-910b-ubuntu22.04-py3.12
     defaults:
@@ -59,10 +59,11 @@ jobs:
           df -h .
           find /usr/local -name libascend_hal.so -print
           echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/lib:/usr/local/Ascend/ascend-toolkit/latest/$(uname -m)-linux/devlib" >> "$GITHUB_ENV"
-      - name: Compare the same four files in fresh serial pytest processes
+      - name: Compare original, test-only and deferred imports on one CPU host
         run: |
           set -euo pipefail
           before=8b53a25f271b7babe78a270b93ddf493a9890e1b
+          current=b5fa102e03ff9327bde778c325ad444e8fa4aec2
           after=$(git rev-parse HEAD)
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           files=(
@@ -72,7 +73,11 @@ jobs:
             tests/ut/lora/test_lora.py
           )
           git diff --name-only "$before" "$after"
-          git diff --exit-code "$before" "$after" -- . ':!tests/ut' ':!.github/workflows/ut-paired-timing.yml'
+          git diff --exit-code "$before" "$after" -- . ':!tests/ut' ':!.github/workflows/ut-paired-timing.yml' \
+            ':!vllm_ascend/lora/lora_ops.py' ':!vllm_ascend/lora/quant_moe.py' \
+            ':!vllm_ascend/observability/runtime_guard/rank_gate.py' \
+            ':!vllm_ascend/observability/runtime_guard/detector/spec_acceptance.py'
+          mapfile -t changed < <(git diff --name-only "$before" "$after" -- tests/ut vllm_ascend)
           python3 --version
           python3 -m pip list | grep -Ei '^(vllm|torch|pytest|transformers)'
           grep -m1 'model name' /proc/cpuinfo || true
@@ -83,13 +88,15 @@ jobs:
           python3 -m pytest -q -p no:cacheprovider --collect-only "${files[@]}"
           for PAIR in 1 2 3; do
           export PAIR
-          versions=("$before" "$after")
+          versions=("$after" "$current" "$before")
           failed=0
           if [[ "$PAIR" == 2 ]]; then
-            versions=("$after" "$before")
+            versions=("$current" "$before" "$after")
+          elif [[ "$PAIR" == 3 ]]; then
+            versions=("$before" "$after" "$current")
           fi
           for ref in "${versions[@]}"; do
-            git restore --source="$ref" --worktree -- "${files[@]}"
+            git restore --source="$ref" --worktree -- "${changed[@]}"
             git diff --exit-code "$ref" -- tests/ut vllm_ascend
             echo "PAIR $PAIR VERSION $ref"
             report="/tmp/$ref.xml"
@@ -113,20 +120,30 @@ jobs:
           print("UT_SUITE", os.environ["PAIR"], version[:9], json.dumps(suite.attrib, sort_keys=True))
           PY
           done
-          python3 - "$before" "$after" <<'PY'
+          python3 - "$before" "$current" "$after" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
 
           reports = [ET.parse(f"/tmp/{rev}.xml").find("testsuite") for rev in sys.argv[1:]]
           ids = [sorted((c.get("classname"), c.get("name")) for c in suite.iter("testcase")) for suite in reports]
-          assert ids[0] == ids[1] and len(set(ids[0])) == 72
+          assert ids[0] == ids[1] == ids[2] and len(set(ids[0])) == 72
           for suite in reports:
               assert all(int(suite.get(k)) == 0 for k in ("errors", "failures", "skipped")), suite.attrib
           print("UT_IDENTICAL_IDS", len(ids[0]))
           PY
           test "$failed" = 0
           done
-          git restore --source="$after" --worktree -- "${files[@]}"
+          git restore --source="$after" --worktree -- "${changed[@]}"
+          git diff --exit-code "$after" -- tests/ut vllm_ascend
+      - name: Check all 72 cases with eight workers
+        run: |
+          set -euo pipefail
+          files=(
+            tests/ut/ops/test_triton_layout.py
+            tests/ut/distributed/expert_transfer/test_graph.py
+            tests/ut/observability/runtime_guard/test_import_order.py
+            tests/ut/lora/test_lora.py
+          )
           python3 -m pytest -q -n 8 --durations=72 -p no:cacheprovider -o junit_duration_report=total \
             --junitxml=/tmp/parallel.xml "${files[@]}"
           python3 - <<'PY'
@@ -139,3 +156,67 @@ jobs:
           for case in suite.iter("testcase"):
               print("UT_PARALLEL", json.dumps(case.attrib, sort_keys=True))
           PY
+      - name: Exercise deferred imports at first use and report standalone module costs
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          git restore --source=HEAD --worktree -- tests/ut vllm_ascend
+          export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+          for module in lora_ops quant_moe fused_moe utils punica_npu; do
+            python3 - "$module" <<'PY'
+          import gc
+          import importlib
+          import sys
+          import time
+
+          gc.set_threshold(10_000, 10, 10)
+          name = sys.argv[1]
+          t = time.perf_counter()
+          assert "vllm_ascend.ops" not in sys.modules
+          mod = importlib.import_module("vllm_ascend.lora." + name)
+          assert "vllm_ascend.ops" not in sys.modules
+          elapsed = time.perf_counter() - t
+          deps = ("torch_npu", "vllm.config", "vllm.lora.layers", "transformers", "vllm_ascend.ascend_forward_context")
+          print("COLD_IMPORT", name, round(elapsed, 4), [key for key in deps if key in sys.modules], flush=True)
+          t = time.perf_counter()
+          if name == "lora_ops":
+              assert callable(mod.lora_linear)
+              assert isinstance(mod._lora_is_capturing(), bool)
+          elif name == "quant_moe":
+              import torch
+              from vllm.model_executor.layers.fused_moe.activation import MoEActivation
+              x = torch.tensor([[1., 2., 3., 4.]])
+              y = mod._apply_moe_activation(x, MoEActivation.GELU, 0., 1., 0.)
+              torch.testing.assert_close(y, torch.nn.functional.gelu(x[:, :2]) * x[:, 2:])
+          else:
+              sys.exit(0)
+          print("FIRST_USE", name, round(time.perf_counter() - t, 4), flush=True)
+          PY
+          done
+          python3 - <<'PY'
+          import sys
+          import time
+
+          t = time.perf_counter()
+          from vllm_ascend.observability.runtime_config import detector_catalog
+          from vllm_ascend.observability.runtime_guard import rank_gate
+
+          print("GUARD_COLD", round(time.perf_counter()-t, 4), "vllm.distributed.parallel_state" in sys.modules)
+          t = time.perf_counter()
+          for fn in (rank_gate.get_tp_group, rank_gate.get_pp_group):
+              try:
+                  fn()
+              except (AssertionError, RuntimeError):
+                  pass
+          assert "vllm.distributed.parallel_state" in sys.modules
+          print("GUARD_FIRST_GROUP_QUERY", round(time.perf_counter()-t, 4))
+          PY
+      - name: Run related Runtime Guard and LoRA tests
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          git restore --source=HEAD --worktree -- tests/ut vllm_ascend
+          python3 -m pytest -q -p no:cacheprovider --disable-warnings --tb=short \
+            tests/ut/lora tests/ut/observability/runtime_guard \
+            --ignore=tests/ut/lora/test_lora.py \
+            --ignore=tests/ut/observability/runtime_guard/test_import_order.py

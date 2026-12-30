@@ -733,7 +733,10 @@ def test_lora_deferred_imports_usable_after_standalone_import_and_ops_init() -> 
         )
         down_out = torch.randn(2, 4, dtype=torch.bfloat16)
         with (
-            patch("vllm_ascend.lora.quant_moe._EXTRA_CTX", SimpleNamespace(moe_comm_type=MoECommType.ALLGATHER)),
+            patch(
+                "vllm_ascend.ascend_forward_context._EXTRA_CTX",
+                SimpleNamespace(moe_comm_type=MoECommType.ALLGATHER),
+            ),
             patch.object(
                 DeviceOperator,
                 "npu_dynamic_quant",
@@ -753,11 +756,11 @@ def test_lora_deferred_imports_usable_after_standalone_import_and_ops_init() -> 
             ),
             patch.object(DeviceOperator, "npu_grouped_matmul_gmm2", return_value=down_out) as mock_gmm2,
             patch(
-                "vllm_ascend.lora.quant_moe._recover_moe_lora_routing_allgather",
+                "vllm_ascend.lora.fused_moe._recover_moe_lora_routing_allgather",
                 return_value=(torch.tensor([0, 1]), torch.tensor([0, 1])),
             ),
-            patch("vllm_ascend.lora.quant_moe.moe_lora_apply_w13"),
-            patch("vllm_ascend.lora.quant_moe.moe_lora_apply_w2"),
+            patch("vllm_ascend.lora.fused_moe.moe_lora_apply_w13"),
+            patch("vllm_ascend.lora.fused_moe.moe_lora_apply_w2"),
         ):
             out, _ = lora_quant_moe.quant_apply_mlp_with_moe_lora(mlp_compute_input=mlp_input)
         assert out is down_out

@@ -27,16 +27,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 
 import torch
 import torch_npu
-from vllm.config import get_current_vllm_config_or_none
-from vllm.model_executor.layers.fused_moe.activation import MoEActivation
 
-from vllm_ascend.ascend_forward_context import _EXTRA_CTX, MoECommType
-from vllm_ascend.lora.fused_moe import (
-    _recover_moe_lora_routing_all2all,
-    _recover_moe_lora_routing_allgather,
-    moe_lora_apply_w2,
-    moe_lora_apply_w13,
-)
 from vllm_ascend.quantization.quant_type import QuantType
 
 if TYPE_CHECKING:
@@ -114,6 +105,8 @@ def _apply_moe_activation(
     swiglu_beta: float,
 ) -> torch.Tensor:
     """Match the activation semantics of the common unquantized MoE path."""
+    from vllm.model_executor.layers.fused_moe.activation import MoEActivation
+
     act_name = getattr(activation, "value", activation)
     if activation == MoEActivation.SWIGLUOAI:
         from vllm_ascend.ops.activation import AscendSwigluOAIAndMul
@@ -160,6 +153,11 @@ def _apply_dynamic_int8_moe_lora(
     quant_method=None,
 ) -> tuple[torch.Tensor, torch.npu.Event | None]:
     """Run INT8 base experts and inject LoRA at BF16/FP16 boundaries."""
+    # Keep registration independent of model configuration and routing initialization.
+    from vllm.config import get_current_vllm_config_or_none
+
+    from vllm_ascend.ascend_forward_context import _EXTRA_CTX, MoECommType
+
     comm_type = _EXTRA_CTX.moe_comm_type
     if comm_type not in {MoECommType.ALLGATHER, MoECommType.ALLTOALL}:
         raise NotImplementedError(
@@ -188,6 +186,12 @@ def _apply_dynamic_int8_moe_lora(
         return hidden_states, torch.npu.current_stream().record_event()
 
     from vllm_ascend.device.device_op import DeviceOperator
+    from vllm_ascend.lora.fused_moe import (
+        _recover_moe_lora_routing_all2all,
+        _recover_moe_lora_routing_allgather,
+        moe_lora_apply_w2,
+        moe_lora_apply_w13,
+    )
 
     # Weights are carried by the routed-expert layer since the MoE MLP refactor;
     # fall back to the payload for direct callers/tests that still build it.

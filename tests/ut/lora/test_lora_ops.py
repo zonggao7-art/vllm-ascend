@@ -116,17 +116,17 @@ def test_sgmv_wrappers_drop_unused_batch_metadata() -> None:
 def test_lora_is_capturing_v1_forward_context() -> None:
     fake_npu = SimpleNamespace(is_current_stream_capturing=lambda: False)
     with (
-        patch.object(lora_ops, "is_forward_context_available", return_value=True),
-        patch.object(lora_ops, "get_forward_context", return_value=SimpleNamespace(capturing=True)),
-        patch.object(lora_ops, "_EXTRA_CTX", SimpleNamespace(capturing=None)),
+        patch("vllm.forward_context.is_forward_context_available", return_value=True),
+        patch("vllm.forward_context.get_forward_context", return_value=SimpleNamespace(capturing=True)),
+        patch("vllm_ascend.ascend_forward_context._EXTRA_CTX", SimpleNamespace(capturing=None)),
         patch.object(torch, "npu", fake_npu, create=True),
     ):
         assert lora_ops._lora_is_capturing() is True
 
     with (
-        patch.object(lora_ops, "is_forward_context_available", return_value=True),
-        patch.object(lora_ops, "get_forward_context", return_value=SimpleNamespace(capturing=False)),
-        patch.object(lora_ops, "_EXTRA_CTX", SimpleNamespace(capturing=False)),
+        patch("vllm.forward_context.is_forward_context_available", return_value=True),
+        patch("vllm.forward_context.get_forward_context", return_value=SimpleNamespace(capturing=False)),
+        patch("vllm_ascend.ascend_forward_context._EXTRA_CTX", SimpleNamespace(capturing=False)),
         patch.object(torch, "npu", fake_npu, create=True),
     ):
         assert lora_ops._lora_is_capturing() is False
@@ -140,25 +140,25 @@ def test_lora_is_capturing_v2_forward_context_without_capturing_attr() -> None:
     fake_npu_capturing = SimpleNamespace(is_current_stream_capturing=lambda: True)
 
     with (
-        patch.object(lora_ops, "is_forward_context_available", return_value=True),
-        patch.object(lora_ops, "get_forward_context", return_value=v2_fc),
-        patch.object(lora_ops, "_EXTRA_CTX", SimpleNamespace(capturing=True)),
+        patch("vllm.forward_context.is_forward_context_available", return_value=True),
+        patch("vllm.forward_context.get_forward_context", return_value=v2_fc),
+        patch("vllm_ascend.ascend_forward_context._EXTRA_CTX", SimpleNamespace(capturing=True)),
         patch.object(torch, "npu", fake_npu_idle, create=True),
     ):
         assert lora_ops._lora_is_capturing() is True
 
     with (
-        patch.object(lora_ops, "is_forward_context_available", return_value=True),
-        patch.object(lora_ops, "get_forward_context", return_value=v2_fc),
-        patch.object(lora_ops, "_EXTRA_CTX", SimpleNamespace(capturing=False)),
+        patch("vllm.forward_context.is_forward_context_available", return_value=True),
+        patch("vllm.forward_context.get_forward_context", return_value=v2_fc),
+        patch("vllm_ascend.ascend_forward_context._EXTRA_CTX", SimpleNamespace(capturing=False)),
         patch.object(torch, "npu", fake_npu_capturing, create=True),
     ):
         assert lora_ops._lora_is_capturing() is True
 
     with (
-        patch.object(lora_ops, "is_forward_context_available", return_value=True),
-        patch.object(lora_ops, "get_forward_context", return_value=v2_fc),
-        patch.object(lora_ops, "_EXTRA_CTX", SimpleNamespace(capturing=None)),
+        patch("vllm.forward_context.is_forward_context_available", return_value=True),
+        patch("vllm.forward_context.get_forward_context", return_value=v2_fc),
+        patch("vllm_ascend.ascend_forward_context._EXTRA_CTX", SimpleNamespace(capturing=None)),
         patch.object(torch, "npu", fake_npu_idle, create=True),
     ):
         assert lora_ops._lora_is_capturing() is False

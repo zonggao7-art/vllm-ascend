@@ -74,7 +74,7 @@ def test_dynamic_int8_lora_injects_at_float_boundaries(comm_type, mlp_input) -> 
     stream = Mock(record_event=Mock(return_value=event))
 
     with (
-        patch(f"{QUANT_MOE}._EXTRA_CTX") as extra_ctx,
+        patch("vllm_ascend.ascend_forward_context._EXTRA_CTX") as extra_ctx,
         patch.object(
             DeviceOperator,
             "npu_dynamic_quant",
@@ -87,10 +87,12 @@ def test_dynamic_int8_lora_injects_at_float_boundaries(comm_type, mlp_input) -> 
         ) as gmm1,
         patch(f"{QUANT_MOE}._apply_moe_activation", return_value=activated),
         patch.object(DeviceOperator, "npu_grouped_matmul_gmm2", return_value=down_out) as gmm2,
-        patch(f"{QUANT_MOE}._recover_moe_lora_routing_allgather", return_value=routing) as recover_allgather,
-        patch(f"{QUANT_MOE}._recover_moe_lora_routing_all2all", return_value=routing) as recover_all2all,
-        patch(f"{QUANT_MOE}.moe_lora_apply_w13") as apply_w13,
-        patch(f"{QUANT_MOE}.moe_lora_apply_w2") as apply_w2,
+        patch(
+            "vllm_ascend.lora.fused_moe._recover_moe_lora_routing_allgather", return_value=routing
+        ) as recover_allgather,
+        patch("vllm_ascend.lora.fused_moe._recover_moe_lora_routing_all2all", return_value=routing) as recover_all2all,
+        patch("vllm_ascend.lora.fused_moe.moe_lora_apply_w13") as apply_w13,
+        patch("vllm_ascend.lora.fused_moe.moe_lora_apply_w2") as apply_w2,
         patch(f"{QUANT_MOE}.torch.npu.current_stream", return_value=stream),
     ):
         extra_ctx.moe_comm_type = comm_type
@@ -151,7 +153,7 @@ def test_dynamic_int8_lora_reads_weights_from_layer_via_quant_method() -> None:
     stream = Mock(record_event=Mock(return_value=event))
 
     with (
-        patch(f"{QUANT_MOE}._EXTRA_CTX") as extra_ctx,
+        patch("vllm_ascend.ascend_forward_context._EXTRA_CTX") as extra_ctx,
         patch.object(
             DeviceOperator,
             "npu_dynamic_quant",
@@ -160,9 +162,9 @@ def test_dynamic_int8_lora_reads_weights_from_layer_via_quant_method() -> None:
         patch(f"{QUANT_MOE}.torch_npu.npu_grouped_matmul", return_value=[gate_up_out], create=True),
         patch(f"{QUANT_MOE}._apply_moe_activation", return_value=activated),
         patch.object(DeviceOperator, "npu_grouped_matmul_gmm2", return_value=down_out),
-        patch(f"{QUANT_MOE}._recover_moe_lora_routing_allgather", return_value=routing),
-        patch(f"{QUANT_MOE}.moe_lora_apply_w13"),
-        patch(f"{QUANT_MOE}.moe_lora_apply_w2"),
+        patch("vllm_ascend.lora.fused_moe._recover_moe_lora_routing_allgather", return_value=routing),
+        patch("vllm_ascend.lora.fused_moe.moe_lora_apply_w13"),
+        patch("vllm_ascend.lora.fused_moe.moe_lora_apply_w2"),
         patch(f"{QUANT_MOE}.torch.npu.current_stream", return_value=stream),
     ):
         extra_ctx.moe_comm_type = MoECommType.ALLGATHER
@@ -186,8 +188,8 @@ def test_dynamic_int8_lora_reads_weights_from_layer_via_quant_method() -> None:
 def test_dynamic_int8_lora_rejects_unsupported_modes(comm_type, enable_eplb, message) -> None:
     vllm_config = SimpleNamespace(parallel_config=SimpleNamespace(enable_eplb=enable_eplb))
     with (
-        patch(f"{QUANT_MOE}._EXTRA_CTX") as extra_ctx,
-        patch(f"{QUANT_MOE}.get_current_vllm_config_or_none", return_value=vllm_config),
+        patch("vllm_ascend.ascend_forward_context._EXTRA_CTX") as extra_ctx,
+        patch("vllm.config.get_current_vllm_config_or_none", return_value=vllm_config),
     ):
         extra_ctx.moe_comm_type = comm_type
         with pytest.raises(NotImplementedError, match=message):
@@ -206,7 +208,7 @@ def test_dynamic_int8_all2all_lora_handles_empty_ep_rank() -> None:
     stream = SimpleNamespace(record_event=Mock(return_value=event))
 
     with (
-        patch(f"{QUANT_MOE}._EXTRA_CTX") as extra_ctx,
+        patch("vllm_ascend.ascend_forward_context._EXTRA_CTX") as extra_ctx,
         patch.object(DeviceOperator, "npu_dynamic_quant") as dynamic_quant,
         patch(f"{QUANT_MOE}.torch.npu.current_stream", return_value=stream),
     ):
@@ -266,7 +268,7 @@ def test_dynamic_int8_lora_rejects_quantized_routed_activations() -> None:
         hidden_states=torch.ones(2, 4, dtype=torch.int8),
         dynamic_scale=torch.ones(2),
     )
-    with patch(f"{QUANT_MOE}._EXTRA_CTX") as extra_ctx:
+    with patch("vllm_ascend.ascend_forward_context._EXTRA_CTX") as extra_ctx:
         extra_ctx.moe_comm_type = MoECommType.ALLGATHER
         with pytest.raises(AssertionError, match="BF16/FP16"):
             quant_apply_mlp_with_moe_lora(mlp_compute_input=mlp_input)
@@ -274,7 +276,7 @@ def test_dynamic_int8_lora_rejects_quantized_routed_activations() -> None:
 
 def test_dynamic_int8_lora_requires_allgather_routing_metadata() -> None:
     mlp_input = _make_input(expanded_row_idx=None, topk_ids=None)
-    with patch(f"{QUANT_MOE}._EXTRA_CTX") as extra_ctx:
+    with patch("vllm_ascend.ascend_forward_context._EXTRA_CTX") as extra_ctx:
         extra_ctx.moe_comm_type = MoECommType.ALLGATHER
         with pytest.raises(AssertionError, match="expanded_row_idx"):
             quant_apply_mlp_with_moe_lora(mlp_compute_input=mlp_input)
@@ -306,7 +308,7 @@ def test_dynamic_int8_lora_rejects_unsupported_weight_layout(weight_overrides, m
     )
     weights_kwargs.update(weight_overrides)
     mlp_input = _make_input(weights=MoEWeights(**weights_kwargs))
-    with patch(f"{QUANT_MOE}._EXTRA_CTX") as extra_ctx:
+    with patch("vllm_ascend.ascend_forward_context._EXTRA_CTX") as extra_ctx:
         extra_ctx.moe_comm_type = MoECommType.ALLGATHER
         with pytest.raises((NotImplementedError, AssertionError), match=message):
             quant_apply_mlp_with_moe_lora(mlp_compute_input=mlp_input)
@@ -320,7 +322,7 @@ def test_dynamic_int8_lora_applies_topk_scales_before_down_proj() -> None:
     stream = Mock(record_event=Mock(return_value=object()))
 
     with (
-        patch(f"{QUANT_MOE}._EXTRA_CTX") as extra_ctx,
+        patch("vllm_ascend.ascend_forward_context._EXTRA_CTX") as extra_ctx,
         patch.object(
             DeviceOperator,
             "npu_dynamic_quant",
@@ -332,9 +334,9 @@ def test_dynamic_int8_lora_applies_topk_scales_before_down_proj() -> None:
         patch(f"{QUANT_MOE}.torch_npu.npu_grouped_matmul", return_value=[torch.randn(2, 6)], create=True),
         patch(f"{QUANT_MOE}._apply_moe_activation", return_value=activated),
         patch.object(DeviceOperator, "npu_grouped_matmul_gmm2", return_value=torch.randn(2, 4)),
-        patch(f"{QUANT_MOE}._recover_moe_lora_routing_allgather", return_value=routing),
-        patch(f"{QUANT_MOE}.moe_lora_apply_w13"),
-        patch(f"{QUANT_MOE}.moe_lora_apply_w2"),
+        patch("vllm_ascend.lora.fused_moe._recover_moe_lora_routing_allgather", return_value=routing),
+        patch("vllm_ascend.lora.fused_moe.moe_lora_apply_w13"),
+        patch("vllm_ascend.lora.fused_moe.moe_lora_apply_w2"),
         patch(f"{QUANT_MOE}.torch.npu.current_stream", return_value=stream),
     ):
         extra_ctx.moe_comm_type = MoECommType.ALLGATHER
@@ -372,7 +374,7 @@ def test_apply_moe_activation_dispatches_known_kernels() -> None:
 
 
 def test_mc2_comm_type_is_unsupported() -> None:
-    with patch(f"{QUANT_MOE}._EXTRA_CTX") as extra_ctx:
+    with patch("vllm_ascend.ascend_forward_context._EXTRA_CTX") as extra_ctx:
         extra_ctx.moe_comm_type = MoECommType.MC2
         with pytest.raises(NotImplementedError, match="AllGather TP"):
             quant_apply_mlp_with_moe_lora(mlp_compute_input=_make_input())
