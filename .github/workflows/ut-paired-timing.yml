@@ -1,5 +1,6 @@
 name: Paired CPU UT timings for PR 28951
 on:
+  workflow_dispatch:
   push:
     branches: [test/ut-28951-paired-timing]
 
@@ -8,7 +9,7 @@ permissions:
 
 jobs:
   profile:
-    if: github.repository == 'zonggao7-art/vllm-ascend'
+    if: github.repository == 'zonggao7-art/vllm-ascend' && github.ref == 'refs/heads/test/ut-28951-paired-timing'
     runs-on: ubuntu-24.04
     timeout-minutes: 105
     container:
